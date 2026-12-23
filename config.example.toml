@@ -37,6 +37,7 @@ image_prefix = "homelab-debian13-"
 [workers.essential_vmids]
 106 = "mgmt"
 110 = "tailscale"
+112 = "cliproxyapi"
 
 # Optional display subtitles shown in the homelab-overview web UI.
 [workers.labels]
@@ -62,3 +63,20 @@ environment_id_file = "~/.t3/userdata/environment-id"
 lan_port = 3773
 # Optional: explicit HTTPS base URL for T3 Code (defaults to https://<dashboard-host> when opened over https://).
 # https_url = "https://your-tailnet-host.ts.net"
+
+[cliproxy]
+enabled = true
+url = "http://127.0.0.1:8317"
+management_key_file = "~/.config/cliproxyapi/management-key"
+client_key_file = "~/.config/cliproxyapi/key"
+ct_vmid = 112
+tunnel_service = "cliproxyapi-tunnel.service"
+tunnel_user = "tunnel"
+# tunnel_host = "192.168.1.136"
+tunnel_key = "~/.config/cliproxyapi/tunnel"
+local_port = 8317
+remote_port = 8317
+quota_poll_seconds = 60
+allow_manage = true
+claude_settings = "~/.claude/settings.json"
+codex_config = "~/.codex/config.toml"

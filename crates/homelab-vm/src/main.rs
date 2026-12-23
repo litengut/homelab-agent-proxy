@@ -1,3 +1,5 @@
+mod proxy;
+
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Local;
 use clap::{Parser, Subcommand};
@@ -7,6 +9,7 @@ use homelab_core::lock::FileLock;
 use homelab_core::model::{ClusterGuest, has_tag, strip_claim, value_as_u64, value_is_truthy};
 use homelab_core::proxmox::ProxmoxClient;
 use ipnet::Ipv4Net;
+use proxy::{ProxyCommands, run_proxy};
 use rand::RngCore;
 use regex::Regex;
 use serde_json::Value;
@@ -113,6 +116,11 @@ enum Commands {
     },
     /// Create a new spare VM from the configured template
     AddSpare { id: u32, name: String },
+    /// Manage the CLIProxyAPI container, SSH tunnel, credentials, and usage limits
+    Proxy {
+        #[command(subcommand)]
+        command: ProxyCommands,
+    },
     /// Print a starter TOML config file
     InitConfig,
 }
@@ -134,6 +142,10 @@ async fn run(cli: Cli) -> Result<()> {
     }
 
     let cfg = Config::load(cli.config.as_deref())?;
+    if let Commands::Proxy { command } = cli.command {
+        return run_proxy(&cfg, command).await;
+    }
+
     let pve = ProxmoxClient::from_config(&cfg)?;
 
     match cli.command {
@@ -187,7 +199,7 @@ async fn run(cli: Cli) -> Result<()> {
             user_confirmed,
         } => cmd_release(&cfg, &pve, &name, &claim, user_confirmed).await,
         Commands::AddSpare { id, name } => cmd_add_spare(&cfg, &pve, id, &name).await,
-        Commands::InitConfig => unreachable!(),
+        Commands::Proxy { .. } | Commands::InitConfig => unreachable!(),
     }
 }
 

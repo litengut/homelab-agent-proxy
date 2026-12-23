@@ -1,0 +1,13 @@
+[Unit]
+Description=Local CLIProxyAPI tunnel to Proxmox CT
+StartLimitIntervalSec=0
+
+[Service]
+# Adjust the tunnel host IP if your CLIProxyAPI container IP differs,
+# or generate this unit automatically with: homelab-vm proxy tunnel install
+ExecStart=/usr/bin/ssh -NT -i %h/.config/cliproxyapi/tunnel -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -L 127.0.0.1:8317:127.0.0.1:8317 tunnel@192.168.1.136
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

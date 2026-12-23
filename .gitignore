@@ -1,5 +1,7 @@
 /target
 /dist
+/frontend/node_modules
+/frontend/dist
 Cargo.lock
 *.env
 *.pem

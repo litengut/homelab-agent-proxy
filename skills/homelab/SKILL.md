@@ -48,3 +48,15 @@ homelab-vm remove ID NAME --user-confirmed   # non-temporary VMs (ask user first
 ```
 
 Essential VM IDs configured in `~/.config/homelab/config.toml` are protected from removal and `exec`.
+
+## Managing CLIProxyAPI
+
+```bash
+homelab-vm proxy status                 # CT, SSH tunnel, API version, and live usage limits
+homelab-vm proxy limits                 # Provider usage limits and reset countdowns
+homelab-vm proxy tunnel restart         # start | stop | restart | status | install
+homelab-vm proxy ct restart             # Manage the CLIProxyAPI Proxmox container
+homelab-vm proxy refresh [name]         # Refresh OAuth token(s)
+homelab-vm proxy reset-cooldown <name>  # Clear active cooldowns
+homelab-vm proxy sync-clients           # Sync Claude Code & Codex proxy configs
+```

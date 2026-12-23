@@ -2,12 +2,15 @@ mod probe;
 mod t3;
 
 use anyhow::Result;
-use axum::extract::State;
-use axum::http::{StatusCode, header};
-use axum::response::{Html, IntoResponse, Json};
-use axum::routing::{get, post};
 use axum::Router;
+use axum::extract::State;
+use axum::http::{StatusCode, Uri, header};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post};
 use futures::future::join_all;
+use homelab_core::cliproxy::{
+    CliProxyClient, CliProxySnapshot, LiveQuotaResult, tunnel_control,
+};
 use homelab_core::config::Config;
 use homelab_core::model::{
     ClusterGuest, extract_disk_gb, parse_description, parse_tags, value_as_f64, value_as_u64,
@@ -15,6 +18,7 @@ use homelab_core::model::{
 };
 use homelab_core::proxmox::ProxmoxClient;
 use probe::{SshProber, VmActivity};
+use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -26,14 +30,24 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock};
 use tracing::{error, info, warn};
 
-const INDEX_HTML: &str = include_str!("static/index.html");
+#[derive(Embed)]
+#[folder = "../../frontend/dist"]
+struct FrontendAssets;
+
+struct QuotaCache {
+    last_fetched: Option<Instant>,
+    last_fetched_unix: Option<f64>,
+    entries: HashMap<String, LiveQuotaResult>,
+}
 
 struct AppState {
     cfg: Config,
     pve: ProxmoxClient,
+    cliproxy: CliProxyClient,
     prober: SshProber,
     t3: T3Resolver,
     snapshot: RwLock<Value>,
+    quota_cache: Mutex<QuotaCache>,
     last_manual_refresh: Mutex<Option<Instant>>,
     /// Tracks when each busy spare was last seen active (SSH session, active process, or running T3 thread).
     last_active: Mutex<HashMap<u32, Instant>>,
@@ -214,17 +228,55 @@ async fn inspect_guest(state: &AppState, g: ClusterGuest) -> Result<GuestView> {
     })
 }
 
-async fn collect_snapshot(state: &AppState) -> Result<Value> {
+async fn collect_cliproxy(state: &AppState, force_live_quotas: bool) -> CliProxySnapshot {
+    let poll_ttl = Duration::from_secs(state.cfg.cliproxy.quota_poll_seconds.max(15));
+    let (should_fetch_live, cached_entries, prev_unix) = {
+        let guard = state.quota_cache.lock().await;
+        let stale = match guard.last_fetched {
+            Some(ts) => ts.elapsed() >= poll_ttl,
+            None => true,
+        };
+        (
+            force_live_quotas || stale,
+            guard.entries.clone(),
+            guard.last_fetched_unix,
+        )
+    };
+
+    let (mut snap, next_cache) = state
+        .cliproxy
+        .collect_snapshot(&state.cfg, should_fetch_live, &cached_entries)
+        .await;
+
+    if should_fetch_live && snap.reachable {
+        let mut guard = state.quota_cache.lock().await;
+        guard.entries = next_cache;
+        guard.last_fetched = Some(Instant::now());
+        guard.last_fetched_unix = snap.quota_updated_at;
+    } else if snap.quota_updated_at.is_none() {
+        snap.quota_updated_at = prev_unix;
+    }
+
+    snap
+}
+
+async fn collect_snapshot(state: &AppState, force_live_quotas: bool) -> Result<Value> {
     let node = state.pve.node_path();
     let status_path = format!("{node}/status");
     let vm_storage_path = format!("{node}/storage/{}/status", state.cfg.proxmox.vm_storage);
     let iso_storage_path = format!("{node}/storage/{}/status", state.cfg.proxmox.iso_storage);
-    let (node_status, storage_lvm, storage_local, mut raw_guests) = tokio::try_join!(
-        state.pve.get(&status_path, &[]),
-        state.pve.get(&vm_storage_path, &[]),
-        state.pve.get(&iso_storage_path, &[]),
-        state.pve.guests(),
-    )?;
+
+    let pve_fut = async {
+        tokio::try_join!(
+            state.pve.get(&status_path, &[]),
+            state.pve.get(&vm_storage_path, &[]),
+            state.pve.get(&iso_storage_path, &[]),
+            state.pve.guests(),
+        )
+    };
+
+    let (pve_res, cliproxy_snap) = tokio::join!(pve_fut, collect_cliproxy(state, force_live_quotas));
+    let (node_status, storage_lvm, storage_local, mut raw_guests) = pve_res?;
 
     raw_guests.sort_by_key(|g| g.vmid);
     let results = join_all(raw_guests.into_iter().map(|g| inspect_guest(state, g))).await;
@@ -410,11 +462,12 @@ async fn collect_snapshot(state: &AppState) -> Result<Value> {
         "spawned": spawned,
         "templates": templates,
         "other": other,
+        "cliproxy": cliproxy_snap,
     }))
 }
 
-async fn refresh_once(state: &AppState) {
-    match collect_snapshot(state).await {
+async fn refresh_once(state: &AppState, force_live_quotas: bool) {
+    match collect_snapshot(state, force_live_quotas).await {
         Ok(snap) => {
             *state.snapshot.write().await = snap;
         }
@@ -429,11 +482,48 @@ async fn refresh_once(state: &AppState) {
     }
 }
 
-async fn index_handler() -> impl IntoResponse {
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(INDEX_HTML),
-    )
+fn serve_embedded(path: &str) -> Response {
+    let clean = path.trim_start_matches('/');
+    let target = if clean.is_empty() { "index.html" } else { clean };
+
+    if let Some(file) = FrontendAssets::get(target) {
+        let mime = mime_guess::from_path(target).first_or_octet_stream();
+        let cache = if target.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-store"
+        };
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime.as_ref()),
+                (header::CACHE_CONTROL, cache),
+            ],
+            file.data,
+        )
+            .into_response();
+    }
+
+    // SPA fallback for client-side routes (non-API)
+    if !target.starts_with("api/")
+        && let Some(index) = FrontendAssets::get("index.html")
+    {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            index.data,
+        )
+            .into_response();
+    }
+
+    (StatusCode::NOT_FOUND, "Not found").into_response()
+}
+
+async fn static_handler(uri: Uri) -> Response {
+    serve_embedded(uri.path())
 }
 
 async fn status_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -453,10 +543,213 @@ async fn refresh_handler(State(state): State<Arc<AppState>>) -> impl IntoRespons
         }
     };
     if should_refresh {
-        refresh_once(&state).await;
+        refresh_once(&state, false).await;
     }
     let body = state.snapshot.read().await.clone();
     ([(header::CACHE_CONTROL, "no-store")], Json(body))
+}
+
+async fn proxy_refresh_quotas_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    refresh_once(&state, true).await;
+    let body = state.snapshot.read().await.clone();
+    ([(header::CACHE_CONTROL, "no-store")], Json(body))
+}
+
+fn manage_forbidden() -> (StatusCode, [(header::HeaderName, &'static str); 1], Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"ok": false, "error": "CLIProxyAPI management from the dashboard is disabled"})),
+    )
+}
+
+#[derive(Deserialize)]
+struct ToggleCredRequest {
+    name: String,
+    disabled: bool,
+}
+
+async fn proxy_toggle_cred_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ToggleCredRequest>,
+) -> impl IntoResponse {
+    if !state.cfg.cliproxy.allow_manage {
+        return manage_forbidden();
+    }
+    match state
+        .cliproxy
+        .set_credential_disabled(req.name.trim(), req.disabled)
+        .await
+    {
+        Ok(()) => {
+            info!(
+                "CLIProxyAPI credential '{}' set disabled={}",
+                req.name, req.disabled
+            );
+            refresh_once(&state, false).await;
+            (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({"ok": true})),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"ok": false, "error": err.to_string()})),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct RefreshCredRequest {
+    name: Option<String>,
+}
+
+async fn proxy_refresh_cred_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RefreshCredRequest>,
+) -> impl IntoResponse {
+    if !state.cfg.cliproxy.allow_manage {
+        return manage_forbidden();
+    }
+    let name_opt = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match state.cliproxy.refresh_credential(name_opt).await {
+        Ok(_) => {
+            info!("CLIProxyAPI token refresh requested for {:?}", name_opt);
+            refresh_once(&state, true).await;
+            (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({"ok": true})),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"ok": false, "error": err.to_string()})),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct ResetCooldownRequest {
+    name: String,
+}
+
+async fn proxy_reset_cooldown_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ResetCooldownRequest>,
+) -> impl IntoResponse {
+    if !state.cfg.cliproxy.allow_manage {
+        return manage_forbidden();
+    }
+    match state.cliproxy.reset_cooldown(req.name.trim()).await {
+        Ok(()) => {
+            info!("CLIProxyAPI cooldown reset for '{}'", req.name);
+            refresh_once(&state, false).await;
+            (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({"ok": true})),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"ok": false, "error": err.to_string()})),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct ActionRequest {
+    action: String,
+}
+
+async fn proxy_tunnel_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ActionRequest>,
+) -> impl IntoResponse {
+    if !state.cfg.cliproxy.allow_manage {
+        return manage_forbidden();
+    }
+    match tunnel_control(&state.cfg.cliproxy.tunnel_service, req.action.trim()).await {
+        Ok(st) => {
+            info!(
+                "CLIProxyAPI tunnel action '{}' -> {}",
+                req.action, st.active_state
+            );
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            refresh_once(&state, false).await;
+            (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({"ok": true, "tunnel": st})),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"ok": false, "error": err.to_string()})),
+        ),
+    }
+}
+
+async fn proxy_ct_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ActionRequest>,
+) -> impl IntoResponse {
+    if !state.cfg.cliproxy.allow_manage {
+        return manage_forbidden();
+    }
+    let Some(vmid) = state.cfg.cliproxy.ct_vmid else {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"ok": false, "error": "cliproxy.ct_vmid is not configured"})),
+        );
+    };
+    let endpoint = match req.action.trim() {
+        "start" => "status/start",
+        "stop" => "status/stop",
+        "restart" => "status/reboot",
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({"ok": false, "error": format!("invalid action '{other}'")})),
+            );
+        }
+    };
+    let path = format!("{}/lxc/{vmid}/{endpoint}", state.pve.node_path());
+    match state.pve.post(&path, &[]).await {
+        Ok(upid) => {
+            if let Err(err) = state.pve.wait_task(&upid, 120).await {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(json!({"ok": false, "error": err.to_string()})),
+                );
+            }
+            info!("CLIProxyAPI CT {vmid} action '{}' complete", req.action);
+            refresh_once(&state, false).await;
+            (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({"ok": true})),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"ok": false, "error": err.to_string()})),
+        ),
+    }
 }
 
 async fn run_homelab_vm_release(name: &str) -> Result<String> {
@@ -523,7 +816,7 @@ async fn release_handler(
     match res {
         Ok(msg) => {
             info!("released spare {name} via dashboard: {msg}");
-            refresh_once(&state).await;
+            refresh_once(&state, false).await;
             (
                 StatusCode::OK,
                 [(header::CACHE_CONTROL, "no-store")],
@@ -557,6 +850,7 @@ async fn main() -> Result<()> {
 
     let cfg = Config::load(None)?;
     let pve = ProxmoxClient::from_config(&cfg)?;
+    let cliproxy = CliProxyClient::from_config(&cfg)?;
     let prober = SshProber::new(
         cfg.workers.ssh_user.clone(),
         cfg.network.known_hosts.clone(),
@@ -567,6 +861,7 @@ async fn main() -> Result<()> {
     let state = Arc::new(AppState {
         cfg: cfg.clone(),
         pve,
+        cliproxy,
         prober,
         t3,
         snapshot: RwLock::new(json!({
@@ -574,6 +869,11 @@ async fn main() -> Result<()> {
             "updated_at": 0,
             "error": "Starting initial poll..."
         })),
+        quota_cache: Mutex::new(QuotaCache {
+            last_fetched: None,
+            last_fetched_unix: None,
+            entries: HashMap::new(),
+        }),
         last_manual_refresh: Mutex::new(None),
         last_active: Mutex::new(HashMap::new()),
         releasing: Mutex::new(HashSet::new()),
@@ -583,18 +883,26 @@ async fn main() -> Result<()> {
     let poll_secs = cfg.overview.poll_seconds.max(1);
     tokio::spawn(async move {
         loop {
-            refresh_once(&bg).await;
+            refresh_once(&bg, false).await;
             tokio::time::sleep(Duration::from_secs(poll_secs)).await;
         }
     });
 
     let app = Router::new()
-        .route("/", get(index_handler))
-        .route("/index.html", get(index_handler))
         .route("/api/status", get(status_handler))
         .route("/api/refresh", post(refresh_handler))
         .route("/api/release", post(release_handler))
+        .route("/api/proxy/refresh-quotas", post(proxy_refresh_quotas_handler))
+        .route("/api/proxy/credentials/toggle", post(proxy_toggle_cred_handler))
+        .route("/api/proxy/credentials/refresh", post(proxy_refresh_cred_handler))
+        .route(
+            "/api/proxy/credentials/reset-cooldown",
+            post(proxy_reset_cooldown_handler),
+        )
+        .route("/api/proxy/tunnel", post(proxy_tunnel_handler))
+        .route("/api/proxy/ct", post(proxy_ct_handler))
         .route("/healthz", get(healthz_handler))
+        .fallback(get(static_handler))
         .with_state(state);
 
     let addr: SocketAddr = format!("{}:{}", cfg.overview.bind, cfg.overview.port).parse()?;

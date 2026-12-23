@@ -13,6 +13,7 @@ pub struct Config {
     pub workers: WorkersConfig,
     pub overview: OverviewConfig,
     pub t3: T3Config,
+    pub cliproxy: CliProxyConfig,
 }
 
 
@@ -183,6 +184,63 @@ impl Default for T3Config {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CliProxyConfig {
+    /// Enable CLIProxyAPI management and usage limits display on the dashboard.
+    pub enabled: bool,
+    /// Local CLIProxyAPI base URL (typically tunneled to 127.0.0.1:8317).
+    pub url: String,
+    /// Path to file containing the CLIProxyAPI management bearer key.
+    pub management_key_file: String,
+    /// Path to file containing the CLIProxyAPI client API key (for /v1/models and client sync).
+    pub client_key_file: String,
+    /// Optional Proxmox CT/VM ID hosting CLIProxyAPI (e.g. 112).
+    pub ct_vmid: Option<u32>,
+    /// User systemd service name for the local SSH tunnel.
+    pub tunnel_service: String,
+    /// SSH user on the CLIProxyAPI container for the tunnel.
+    pub tunnel_user: String,
+    /// Host/IP of the CLIProxyAPI container for the SSH tunnel (optional; falls back to CT IP).
+    pub tunnel_host: Option<String>,
+    /// Path to the SSH private key used for the tunnel.
+    pub tunnel_key: String,
+    /// Local port forwarded by the tunnel.
+    pub local_port: u16,
+    /// Remote port inside the CLIProxyAPI container.
+    pub remote_port: u16,
+    /// Interval in seconds between upstream live quota refreshes (cached between polls).
+    pub quota_poll_seconds: u64,
+    /// Allow credential toggles, token refresh, cooldown reset, and tunnel/CT actions from the dashboard.
+    pub allow_manage: bool,
+    /// Path to Claude Code settings.json synced by `homelab-vm proxy sync-clients`.
+    pub claude_settings: String,
+    /// Path to Codex config.toml synced by `homelab-vm proxy sync-clients`.
+    pub codex_config: String,
+}
+
+impl Default for CliProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "http://127.0.0.1:8317".into(),
+            management_key_file: "~/.config/cliproxyapi/management-key".into(),
+            client_key_file: "~/.config/cliproxyapi/key".into(),
+            ct_vmid: None,
+            tunnel_service: "cliproxyapi-tunnel.service".into(),
+            tunnel_user: "tunnel".into(),
+            tunnel_host: None,
+            tunnel_key: "~/.config/cliproxyapi/tunnel".into(),
+            local_port: 8317,
+            remote_port: 8317,
+            quota_poll_seconds: 60,
+            allow_manage: true,
+            claude_settings: "~/.claude/settings.json".into(),
+            codex_config: "~/.codex/config.toml".into(),
+        }
+    }
+}
+
 impl Config {
     pub fn default_path() -> PathBuf {
         if let Ok(p) = env::var("HOMELAB_CONFIG")
@@ -247,6 +305,26 @@ impl Config {
 
     pub fn t3_environment_id_path(&self) -> PathBuf {
         expand_tilde(&self.t3.environment_id_file)
+    }
+
+    pub fn cliproxy_management_key_path(&self) -> PathBuf {
+        expand_tilde(&self.cliproxy.management_key_file)
+    }
+
+    pub fn cliproxy_client_key_path(&self) -> PathBuf {
+        expand_tilde(&self.cliproxy.client_key_file)
+    }
+
+    pub fn cliproxy_tunnel_key_path(&self) -> PathBuf {
+        expand_tilde(&self.cliproxy.tunnel_key)
+    }
+
+    pub fn cliproxy_claude_settings_path(&self) -> PathBuf {
+        expand_tilde(&self.cliproxy.claude_settings)
+    }
+
+    pub fn cliproxy_codex_config_path(&self) -> PathBuf {
+        expand_tilde(&self.cliproxy.codex_config)
     }
 }
 

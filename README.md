@@ -4,20 +4,22 @@ A Rust toolkit for running coding agents on a lightweight Proxmox management VM 
 
 ## Components
 
-This Cargo workspace provides two binaries backed by a shared `homelab-core` library:
+This Cargo workspace provides two binaries backed by a shared `homelab-core` library and a Svelte 5 frontend embedded into `homelab-overview`:
 
-- **`homelab-vm`** (`crates/homelab-vm`): CLI for managing a pool of spare worker VMs and forwarding commands over SSH.
+- **`homelab-vm`** (`crates/homelab-vm`): CLI for managing a pool of spare worker VMs, forwarding commands over SSH, and managing the local CLIProxyAPI instance.
   - `list` — live table of Proxmox VMs/containers, IPs, RAM, tags, and purposes (claim codes stripped).
   - `claim` — atomically reserves a free spare VM (using `flock`), verifies host RAM headroom, boots it, clears stale SSH host keys, waits for `cloud-init`, and prints a private claim code.
   - `exec` — validates the reservation (`busy` tag + `[claim CODE]` + non-essential + worker subnet IP != `mgmt`) and `exec`s into `ssh` (`BatchMode=yes`, `StrictHostKeyChecking=yes`, `ForwardAgent=no`) in `~/work`.
   - `release` — stops, purges, and re-clones a clean linked copy of the spare from the template (preserving its MAC address).
   - `create` / `remove` / `add-spare` / `update-image` / `init-config` — full lifecycle management for Debian cloud-init VMs.
-- **`homelab-overview`** (`crates/homelab-overview`): Read-only Axum web dashboard displaying an interactive node-graph of the management proxy, active SSH callers, spare pool, spawned VMs, and host RAM/CPU/storage headroom. Never exposes Proxmox tokens or claim codes.
+  - `proxy` — manage CLIProxyAPI end-to-end: `status`, `limits` (live upstream usage quotas), `credentials`, `enable`/`disable`, `refresh`, `reset-cooldown`, `tunnel <status|start|stop|restart|install>`, `ct <status|start|stop|restart>`, and `sync-clients`.
+- **`homelab-overview`** (`crates/homelab-overview` + `frontend/`): Axum web dashboard with an embedded Svelte 5 + Vite + TypeScript frontend displaying an interactive node-graph of the management proxy, CLIProxyAPI node & live usage-limits dock, active SSH callers, spare pool, spawned VMs, host RAM/CPU/storage headroom, and a dedicated CLI Proxy management & usage-limits view. Never exposes Proxmox tokens, claim codes, or CLIProxyAPI keys/`auth_index`.
 
 Also included:
 - `scripts/pve` — minimal Proxmox API shell helper.
 - `scripts/dev-setup.sh` & `scripts/seal.sh` — worker template provisioning and sealing scripts.
 - `systemd/homelab-overview.service` — user systemd unit for the dashboard.
+- `systemd/cliproxyapi-tunnel.service` — user systemd unit for the local CLIProxyAPI SSH tunnel.
 - `skills/homelab/` — drop-in agent skill and rule snippets for Claude Code, Codex, and other agent harnesses.
 
 ## Configuration
@@ -35,8 +37,18 @@ Also included:
 
 ## Build
 
+Build the Svelte frontend first (embedded into `homelab-overview` at compile time via `rust-embed`), then compile the Rust workspace:
+
 ```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
 cargo build --release
+```
+
+For frontend development against a running `homelab-overview` backend on port `3774`:
+
+```bash
+npm --prefix frontend run dev
 ```
 
 Compiled binaries are output to:
@@ -47,6 +59,24 @@ Install them on your management VM:
 ```bash
 install -m 0755 target/release/homelab-vm ~/.local/bin/homelab-vm
 install -m 0755 target/release/homelab-overview ~/.local/bin/homelab-overview
+```
+
+## Managing CLIProxyAPI
+
+Configure `[cliproxy]` in `~/.config/homelab/config.toml` (keys stay in `~/.config/cliproxyapi/{management-key,key,tunnel}` with `0600` permissions), then:
+
+```bash
+homelab-vm proxy status                 # CT, SSH tunnel, version, and live usage limits
+homelab-vm proxy limits                 # Live usage windows & reset times (or --json)
+homelab-vm proxy credentials            # Credential health, request stats, cooldowns
+homelab-vm proxy disable <name>         # Toggle credentials on/off
+homelab-vm proxy enable <name>
+homelab-vm proxy refresh [name]         # Refresh OAuth token(s)
+homelab-vm proxy reset-cooldown <name>  # Clear active routing cooldowns
+homelab-vm proxy tunnel install         # Generate & enable cliproxyapi-tunnel.service
+homelab-vm proxy tunnel restart         # start | stop | restart | status
+homelab-vm proxy ct restart             # Manage Proxmox LXC container (ct_vmid)
+homelab-vm proxy sync-clients           # Sync ~/.claude/settings.json & ~/.codex/config.toml
 ```
 
 ## Typical Agent Proxy Workflow
