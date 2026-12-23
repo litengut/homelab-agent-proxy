@@ -245,10 +245,76 @@
     }
     .tag-mini.gpu { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
     .tag-mini.temp { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .tag-mini.idle { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
     .tag-mini.tpl { background: rgba(148, 163, 184, 0.14); color: #94a3b8; }
 
     .vm-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .vm-micro { font-size: 11px; color: #6b7280; font-family: var(--mono); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .vm-thread-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+      min-width: 0;
+    }
+    .vm-thread-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid rgba(59, 130, 246, 0.4);
+      color: #bfdbfe;
+      font-size: 11.5px;
+      font-weight: 500;
+      text-decoration: none;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .vm-thread-pill:hover {
+      background: rgba(59, 130, 246, 0.28);
+      border-color: rgba(96, 165, 250, 0.75);
+      color: #fff;
+    }
+    .vm-thread-pill span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .open-t3-btn {
+      width: 100%;
+      justify-content: center;
+      background: var(--blue);
+      border-color: var(--blue);
+      color: #fff;
+      font-weight: 500;
+      padding: 8px 12px;
+    }
+    .open-t3-btn:hover {
+      background: var(--blue-hover);
+      border-color: var(--blue-hover);
+    }
+    .release-btn {
+      width: 100%;
+      justify-content: center;
+      background: rgba(239, 68, 68, 0.14);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+      font-weight: 500;
+      padding: 8px 12px;
+    }
+    .release-btn:hover {
+      background: rgba(239, 68, 68, 0.28);
+      border-color: rgba(239, 68, 68, 0.8);
+      color: #fff;
+    }
+    .release-btn:disabled {
+      opacity: 0.5;
+      cursor: wait;
+    }
 
     .vm-action {
       width: 28px;
@@ -442,6 +508,7 @@
         <span id="updated-txt">Live</span>
       </button>
       <button class="pill-btn" id="refresh-btn" type="button">Refresh</button>
+      <a class="pill-btn" id="t3-link" href="#" target="_blank" rel="noreferrer" style="display:none">T3 Code ↗</a>
       <a class="pill-btn" id="proxmox-link" href="#" target="_blank" rel="noreferrer" style="display:none">Proxmox ↗</a>
     </div>
   </div>
@@ -563,9 +630,49 @@
       if (h > 0) return `${h}h ${m}m`;
       return `${m}m`;
     }
+    function fmtIdle(sec) {
+      if (sec == null || sec < 60) return "Active";
+      return fmtUptime(sec);
+    }
+    async function releaseVm(name, btn) {
+      if (!confirm(`Release spare "${name}"?\n\nThis will stop, wipe, and reset ${name} to a clean free spare.`)) return;
+      if (btn) { btn.disabled = true; btn.textContent = `Releasing ${name}…`; }
+      try {
+        const res = await fetch("/api/release", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          alert(`Failed to release ${name}: ${data.error || res.statusText}`);
+          if (btn) { btn.disabled = false; btn.textContent = `Release / Declaim ${name}`; }
+          return;
+        }
+        await fetchStatus(false);
+      } catch (e) {
+        alert(`Failed to release ${name}: ${e.message}`);
+        if (btn) { btn.disabled = false; btn.textContent = `Release / Declaim ${name}`; }
+      }
+    }
     function trunc(s, n) {
       if (!s) return "";
       return s.length > n ? s.slice(0, n - 1) + "…" : s;
+    }
+
+    function t3BaseUrl(host) {
+      if (window.location.protocol === "https:") {
+        return (host?.t3_https_url || `https://${window.location.hostname}`).replace(/\/+$/, "");
+      }
+      const port = host?.t3_lan_port || 3773;
+      return `http://${window.location.hostname}:${port}`;
+    }
+
+    function t3ThreadUrl(host, thread) {
+      if (!thread || !thread.id) return null;
+      const envId = thread.environment_id || host?.t3_environment_id;
+      if (!envId) return t3BaseUrl(host);
+      return `${t3BaseUrl(host)}/${encodeURIComponent(envId)}/${encodeURIComponent(thread.id)}`;
     }
 
     function vmIcon(vm) {
@@ -583,6 +690,7 @@
       const q = searchQuery.toLowerCase();
       const hay = [
         vm.name, vm.latin, String(vm.vmid), vm.ip, vm.purpose, vm.claimed_by,
+        vm.t3_thread?.title, vm.t3_thread?.id, vm.t3_thread?.provider,
         ...(vm.tags || []),
         ...((vm.activity?.sessions || []).map(s => s.from)),
         ...((vm.activity?.work_items || [])),
@@ -597,6 +705,24 @@
 
       const act = vm.activity;
       const parts = [];
+
+      if (vm.t3_thread) {
+        const t3Url = t3ThreadUrl(latestData?.host, vm.t3_thread);
+        const prov = vm.t3_thread.provider ? `<span class="chip user">${esc(vm.t3_thread.provider)}</span>` : "";
+        parts.push(`
+          <div class="d-section">
+            <div class="d-label">T3 Code Thread</div>
+            <div class="d-box" style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span style="font-weight:600">${esc(vm.t3_thread.title)}</span>
+                ${prov}
+              </div>
+              <div style="font-family:var(--mono);font-size:11px;color:var(--muted);word-break:break-all">${esc(vm.t3_thread.id)}</div>
+              ${t3Url ? `<a class="pill-btn open-t3-btn" href="${esc(t3Url)}" target="_blank" rel="noreferrer">Open in T3 Code ↗</a>` : ""}
+            </div>
+          </div>
+        `);
+      }
 
       if (vm.purpose) {
         parts.push(`
@@ -614,6 +740,7 @@
             <span>Status</span><span>${esc(vm.status)}${vm.is_busy ? " (claimed)" : ""}</span>
             <span>Claimed by</span><span>${esc(vm.claimed_by || (act?.sessions?.[0]?.host) || "—")}</span>
             <span>Since</span><span>${esc(vm.since || "—")}</span>
+            <span>Idle</span><span>${vm.is_spare && vm.is_busy ? esc(fmtIdle(vm.idle_seconds)) + (latestData?.host?.auto_release_idle_minutes ? ` (auto at ${latestData.host.auto_release_idle_minutes}m)` : "") : "—"}</span>
             <span>Uptime</span><span>${fmtUptime(vm.uptime)}</span>
             <span>CPU</span><span>${vm.status === "running" ? vm.cpu_pct.toFixed(1) + "% · " : ""}${vm.cores} cores</span>
             <span>RAM</span><span>${vm.status === "running" ? fmtGB(vm.mem_used_mb) + " / " : ""}${fmtGB(vm.memory_mb)}</span>
@@ -670,6 +797,14 @@
         `);
       }
 
+      if (vm.is_spare && vm.is_busy && latestData?.host?.allow_release) {
+        parts.push(`
+          <button class="pill-btn release-btn" type="button" onclick="releaseVm('${esc(vm.name)}', this)">
+            Release / Declaim ${esc(vm.name)}
+          </button>
+        `);
+      }
+
       document.getElementById("d-body").innerHTML = parts.join("");
     }
 
@@ -696,6 +831,11 @@
       if (h.proxmox_ui_url) {
         pveLink.href = h.proxmox_ui_url;
         pveLink.style.display = "inline-flex";
+      }
+      const t3Link = document.getElementById("t3-link");
+      if (h.t3_environment_id || h.t3_lan_port) {
+        t3Link.href = t3BaseUrl(h);
+        t3Link.style.display = "inline-flex";
       }
 
       document.getElementById("host-stat").textContent =
@@ -727,7 +867,7 @@
       const leftX = 48;
       const originW = 215, originH = 66;
       const rightX = 690;
-      const cardW = 320, cardH = 84;
+      const cardW = 330, cardH = 100;
 
       let y = 78;
       const positioned = [];
@@ -860,9 +1000,13 @@
 
         let pillText = vm.is_spare ? "Free spare" : (vm.is_template ? "Template" : "Off");
         if (isInUse) {
-          const who = vm.claimed_by || (vm.activity?.sessions?.[0]?.host) || "agent";
-          const shortPurpose = trunc(vm.purpose, 24);
-          pillText = shortPurpose ? `${who} · ${shortPurpose}` : `In use · ${who}`;
+          if (vm.t3_thread?.title) {
+            pillText = trunc(vm.t3_thread.title, 28);
+          } else {
+            const who = vm.claimed_by || (vm.activity?.sessions?.[0]?.host) || "agent";
+            const shortPurpose = trunc(vm.purpose, 24);
+            pillText = shortPurpose ? `${who} · ${shortPurpose}` : `In use · ${who}`;
+          }
         } else if (isActive) {
           pillText = vm.ip ? `LAN · ${vm.ip}` : "Running";
         }
@@ -907,6 +1051,7 @@
         }
 
         const badges = [];
+        if (vm.is_idle_stale) badges.push(`<span class="tag-mini idle">Idle ${esc(fmtIdle(vm.idle_seconds))}</span>`);
         if (vm.has_gpu) badges.push(`<span class="tag-mini gpu">GPU</span>`);
         if (vm.is_temp) badges.push(`<span class="tag-mini temp">Temp</span>`);
         if (vm.is_template) badges.push(`<span class="tag-mini tpl">Tpl</span>`);
@@ -926,6 +1071,16 @@
           microLine = vm.disk_gb ? `VM ${vm.vmid} · ${vm.disk_gb} GB disk` : `${vm.type} ${vm.vmid}`;
         }
 
+        const threadUrl = vm.t3_thread ? t3ThreadUrl(h, vm.t3_thread) : null;
+        const threadRow = vm.t3_thread
+          ? `<div class="vm-thread-row">
+               <a class="vm-thread-pill" href="${esc(threadUrl || "#")}" target="_blank" rel="noreferrer" onclick="event.stopPropagation()" title="Open thread in T3 Code: ${esc(vm.t3_thread.title)}">
+                 <span>${esc(trunc(vm.t3_thread.title, 28))}</span>
+                 <span>↗</span>
+               </a>
+             </div>`
+          : "";
+
         const selCls = selectedId === vm.vmid ? "selected" : "";
         htmlNodes.push(`
           <div class="vm-node ${isActive ? "" : "offline"} ${selCls} ${dimCls}"
@@ -943,6 +1098,7 @@
               </div>
               <div class="vm-sub">${esc(subLine)}</div>
               <div class="vm-micro">${esc(microLine)}</div>
+              ${threadRow}
             </div>
             <button class="vm-action" type="button" title="Inspect ${esc(vm.name)}">+</button>
           </div>

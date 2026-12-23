@@ -88,6 +88,8 @@ enum Commands {
         #[arg(long)]
         by: Option<String>,
         #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
         memory: Option<u64>,
         #[arg(long)]
         cores: Option<u32>,
@@ -158,9 +160,22 @@ async fn run(cli: Cli) -> Result<()> {
             name,
             purpose,
             by,
+            thread,
             memory,
             cores,
-        } => cmd_claim(&cfg, &pve, name.as_deref(), &purpose, by.as_deref(), memory, cores).await,
+        } => {
+            cmd_claim(
+                &cfg,
+                &pve,
+                name.as_deref(),
+                &purpose,
+                by.as_deref(),
+                thread.as_deref(),
+                memory,
+                cores,
+            )
+            .await
+        }
         Commands::Exec {
             claim,
             name,
@@ -309,12 +324,14 @@ async fn cmd_add_spare(cfg: &Config, pve: &ProxmoxClient, id: u32, name: &str) -
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_claim(
     cfg: &Config,
     pve: &ProxmoxClient,
     req_name: Option<&str>,
     purpose: &str,
     by: Option<&str>,
+    thread: Option<&str>,
     memory: Option<u64>,
     cores: Option<u32>,
 ) -> Result<()> {
@@ -322,6 +339,11 @@ async fn cmd_claim(
     rand::rng().fill_bytes(&mut bytes);
     let code = hex::encode(bytes);
     let who = caller(by, &cfg.network.mgmt_name);
+    let thread_id = thread
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| env::var("T3CODE_THREAD_ID").ok().filter(|s| !s.trim().is_empty()));
 
     let (name, vmid) = {
         let _lock = FileLock::acquire(&cfg.lock_file_path())?;
@@ -347,11 +369,15 @@ async fn cmd_claim(
         pve.check_ram(need_mem, cfg.workers.min_free_ram_mb).await?;
 
         let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
+        let thread_suffix = thread_id
+            .as_deref()
+            .map(|t| format!(" [thread {t}]"))
+            .unwrap_or_default();
         let mut params = vec![
             ("tags", "agent;busy;spare".to_string()),
             (
                 "description",
-                format!("In use since {now} by {who}: {purpose} [claim {code}]"),
+                format!("In use since {now} by {who}: {purpose} [claim {code}]{thread_suffix}"),
             ),
         ];
         if let Some(m) = memory {

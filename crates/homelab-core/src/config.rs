@@ -5,14 +5,14 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-#[derive(Default)]
 pub struct Config {
     pub proxmox: ProxmoxConfig,
     pub network: NetworkConfig,
     pub workers: WorkersConfig,
     pub overview: OverviewConfig,
+    pub t3: T3Config,
 }
 
 
@@ -137,6 +137,12 @@ pub struct OverviewConfig {
     pub port: u16,
     pub poll_seconds: u64,
     pub ssh_cache_seconds: u64,
+    /// Allow releasing/declaiming busy spares from the web dashboard.
+    pub allow_release: bool,
+    /// Mark a busy spare as stale/idle in the UI after this many idle minutes.
+    pub idle_warn_minutes: u64,
+    /// Automatically release a busy spare after this many idle minutes (0 = disabled).
+    pub auto_release_idle_minutes: u64,
 }
 
 impl Default for OverviewConfig {
@@ -146,6 +152,33 @@ impl Default for OverviewConfig {
             port: 3774,
             poll_seconds: 5,
             ssh_cache_seconds: 12,
+            allow_release: true,
+            idle_warn_minutes: 20,
+            auto_release_idle_minutes: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct T3Config {
+    /// Path to T3 Code's SQLite state database (read-only).
+    pub state_db: String,
+    /// Path to T3 Code's environment-id file.
+    pub environment_id_file: String,
+    /// T3 Code web port on LAN (used when dashboard is opened over http://).
+    pub lan_port: u16,
+    /// Optional explicit HTTPS base URL for T3 Code (defaults to https://<dashboard-host> when opened over https://).
+    pub https_url: Option<String>,
+}
+
+impl Default for T3Config {
+    fn default() -> Self {
+        Self {
+            state_db: "~/.t3/userdata/statev2.sqlite".into(),
+            environment_id_file: "~/.t3/userdata/environment-id".into(),
+            lan_port: 3773,
+            https_url: None,
         }
     }
 }
@@ -206,6 +239,14 @@ impl Config {
 
     pub fn lock_file_path(&self) -> PathBuf {
         expand_tilde(&self.workers.lock_file)
+    }
+
+    pub fn t3_state_db_path(&self) -> PathBuf {
+        expand_tilde(&self.t3.state_db)
+    }
+
+    pub fn t3_environment_id_path(&self) -> PathBuf {
+        expand_tilde(&self.t3.environment_id_file)
     }
 }
 

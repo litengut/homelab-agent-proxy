@@ -29,6 +29,7 @@ pub struct ParsedDescription {
     pub raw_clean: String,
     pub since: Option<String>,
     pub claimed_by: Option<String>,
+    pub thread_id: Option<String>,
     pub purpose: String,
 }
 
@@ -48,15 +49,26 @@ pub fn has_tag(cfg: &Value, tag: &str) -> bool {
 
 pub fn strip_claim(text: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"\s*\[claim\s+\w+\]").unwrap());
+    let re = RE.get_or_init(|| Regex::new(r"\s*\[(?:claim|thread)\s+[^\]]+\]").unwrap());
     re.replace_all(text, "").trim().to_string()
+}
+
+pub fn extract_thread_id(text: &str) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\[thread\s+([^\]]+)\]").unwrap());
+    re.captures(text)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 pub fn parse_description(raw: Option<&str>) -> ParsedDescription {
     static RE_IN_USE: OnceLock<Regex> = OnceLock::new();
     static RE_BY: OnceLock<Regex> = OnceLock::new();
 
-    let clean = strip_claim(raw.unwrap_or(""));
+    let raw_str = raw.unwrap_or("");
+    let thread_id = extract_thread_id(raw_str);
+    let clean = strip_claim(raw_str);
     let first_line = clean.lines().next().unwrap_or("").trim().to_string();
 
     let re_in_use = RE_IN_USE.get_or_init(|| {
@@ -79,6 +91,7 @@ pub fn parse_description(raw: Option<&str>) -> ParsedDescription {
             raw_clean: first_line,
             since,
             claimed_by,
+            thread_id,
             purpose,
         };
     }
@@ -93,6 +106,7 @@ pub fn parse_description(raw: Option<&str>) -> ParsedDescription {
             raw_clean: first_line,
             since: None,
             claimed_by,
+            thread_id,
             purpose,
         };
     }
@@ -101,6 +115,7 @@ pub fn parse_description(raw: Option<&str>) -> ParsedDescription {
         raw_clean: first_line.clone(),
         since: None,
         claimed_by: None,
+        thread_id,
         purpose: first_line,
     }
 }
@@ -159,12 +174,14 @@ mod tests {
     #[test]
     fn strips_claim_code_and_parses_in_use_description() {
         let d = parse_description(Some(
-            "In use since 2026-12-23 17:44 by mgmt: Build and test demo [claim a1b2c3]\nextra",
+            "In use since 2026-12-23 17:44 by mgmt: Build and test demo [claim a1b2c3] [thread fafc9aa6-b1ae]\nextra",
         ));
         assert_eq!(d.since.as_deref(), Some("2026-12-23 17:44"));
         assert_eq!(d.claimed_by.as_deref(), Some("mgmt"));
+        assert_eq!(d.thread_id.as_deref(), Some("fafc9aa6-b1ae"));
         assert_eq!(d.purpose, "Build and test demo");
         assert!(!d.raw_clean.contains("a1b2c3"));
+        assert!(!d.raw_clean.contains("fafc9aa6"));
     }
 
     #[test]

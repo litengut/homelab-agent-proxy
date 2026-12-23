@@ -52,3 +52,13 @@ bind = "0.0.0.0"
 port = 3774
 poll_seconds = 5
 ssh_cache_seconds = 12
+allow_release = true
+idle_warn_minutes = 20
+auto_release_idle_minutes = 0
+
+[t3]
+state_db = "~/.t3/userdata/statev2.sqlite"
+environment_id_file = "~/.t3/userdata/environment-id"
+lan_port = 3773
+# Optional: explicit HTTPS base URL for T3 Code (defaults to https://<dashboard-host> when opened over https://).
+# https_url = "https://your-tailnet-host.ts.net"
