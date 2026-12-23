@@ -675,6 +675,44 @@
       return `${t3BaseUrl(host)}/${encodeURIComponent(envId)}/${encodeURIComponent(thread.id)}`;
     }
 
+    function t3DesktopUrl(host, thread) {
+      if (!thread || !thread.id) return "t3code://";
+      const envId = thread.environment_id || host?.t3_environment_id;
+      if (!envId) return "t3code://";
+      return `t3code://threads/${encodeURIComponent(envId)}/${encodeURIComponent(thread.id)}`;
+    }
+
+    function openInT3(event, desktopUrl, webUrl) {
+      if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      if (!desktopUrl) {
+        if (webUrl) window.open(webUrl, "_blank", "noopener,noreferrer");
+        return;
+      }
+      let opened = false;
+      const markOpened = () => { opened = true; cleanup(); };
+      const onVis = () => { if (document.hidden) markOpened(); };
+      const cleanup = () => {
+        window.removeEventListener("blur", markOpened);
+        document.removeEventListener("visibilitychange", onVis);
+      };
+      window.addEventListener("blur", markOpened);
+      document.addEventListener("visibilitychange", onVis);
+
+      // Try desktop app deep link first
+      window.location.href = desktopUrl;
+
+      // Fall back to web UI if the browser kept focus (desktop app not installed)
+      setTimeout(() => {
+        cleanup();
+        if (!opened && webUrl) {
+          window.open(webUrl, "_blank", "noopener,noreferrer");
+        }
+      }, 900);
+    }
+
     function vmIcon(vm) {
       if (vm.is_template) {
         return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3" stroke-dasharray="3 2"></rect><path d="M8 12h8M12 8v8"></path></svg>`;
@@ -707,7 +745,8 @@
       const parts = [];
 
       if (vm.t3_thread) {
-        const t3Url = t3ThreadUrl(latestData?.host, vm.t3_thread);
+        const webUrl = t3ThreadUrl(latestData?.host, vm.t3_thread);
+        const appUrl = t3DesktopUrl(latestData?.host, vm.t3_thread);
         const prov = vm.t3_thread.provider ? `<span class="chip user">${esc(vm.t3_thread.provider)}</span>` : "";
         parts.push(`
           <div class="d-section">
@@ -718,7 +757,8 @@
                 ${prov}
               </div>
               <div style="font-family:var(--mono);font-size:11px;color:var(--muted);word-break:break-all">${esc(vm.t3_thread.id)}</div>
-              ${t3Url ? `<a class="pill-btn open-t3-btn" href="${esc(t3Url)}" target="_blank" rel="noreferrer">Open in T3 Code ↗</a>` : ""}
+              ${appUrl ? `<a class="pill-btn open-t3-btn" href="${esc(appUrl)}" onclick="openInT3(event, '${esc(appUrl)}', '${esc(webUrl || "")}')">Open in T3 Code ↗</a>` : ""}
+              ${webUrl ? `<a class="pill-btn" style="justify-content:center;font-size:12px;color:var(--muted)" href="${esc(webUrl)}" target="_blank" rel="noreferrer">Open in Browser ↗</a>` : ""}
             </div>
           </div>
         `);
@@ -834,7 +874,9 @@
       }
       const t3Link = document.getElementById("t3-link");
       if (h.t3_environment_id || h.t3_lan_port) {
-        t3Link.href = t3BaseUrl(h);
+        const webBase = t3BaseUrl(h);
+        t3Link.href = "t3code://";
+        t3Link.onclick = (e) => openInT3(e, "t3code://", webBase);
         t3Link.style.display = "inline-flex";
       }
 
@@ -1071,10 +1113,11 @@
           microLine = vm.disk_gb ? `VM ${vm.vmid} · ${vm.disk_gb} GB disk` : `${vm.type} ${vm.vmid}`;
         }
 
-        const threadUrl = vm.t3_thread ? t3ThreadUrl(h, vm.t3_thread) : null;
+        const threadWebUrl = vm.t3_thread ? t3ThreadUrl(h, vm.t3_thread) : null;
+        const threadAppUrl = vm.t3_thread ? t3DesktopUrl(h, vm.t3_thread) : null;
         const threadRow = vm.t3_thread
           ? `<div class="vm-thread-row">
-               <a class="vm-thread-pill" href="${esc(threadUrl || "#")}" target="_blank" rel="noreferrer" onclick="event.stopPropagation()" title="Open thread in T3 Code: ${esc(vm.t3_thread.title)}">
+               <a class="vm-thread-pill" href="${esc(threadAppUrl || threadWebUrl || "#")}" onclick="openInT3(event, '${esc(threadAppUrl || "")}', '${esc(threadWebUrl || "")}')" title="Open in T3 Code desktop app (or browser): ${esc(vm.t3_thread.title)}">
                  <span>${esc(trunc(vm.t3_thread.title, 28))}</span>
                  <span>↗</span>
                </a>
