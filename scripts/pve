@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Usage: pve GET|POST|PUT|DELETE /path [key=value ...]
+set -euo pipefail
+. "${PVE_TOKEN_ENV:-$HOME/.config/proxmox/token.env}"
+m=${1:?method}; p=${2:?path}; shift 2
+a=(); for kv in "$@"; do a+=(--data-urlencode "$kv"); done
+[ "$m" = GET ] || [ "$m" = DELETE ] && [ ${#a[@]} -gt 0 ] && a=(-G "${a[@]}")
+cacert_args=()
+[ -f "${PVE_CA_CERT:-$HOME/.config/proxmox/ca.pem}" ] && cacert_args=(--cacert "${PVE_CA_CERT:-$HOME/.config/proxmox/ca.pem}")
+printf 'header = "Authorization: PVEAPIToken=%s"\n' "$PVE_TOKEN" |
+  curl -sS --fail-with-body --max-time 60 -K - "${cacert_args[@]}" -X "$m" "${a[@]}" "$PVE_URL$p"
+echo

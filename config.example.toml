@@ -1,0 +1,54 @@
+# Copy to ~/.config/homelab/config.toml and adjust for your Proxmox homelab.
+# You can also point to a custom path via HOMELAB_CONFIG or --config.
+
+[proxmox]
+node = "pve"
+token_env = "~/.config/proxmox/token.env"
+ca_cert = "~/.config/proxmox/ca.pem"
+vm_storage = "local-lvm"
+iso_storage = "local"
+bridge = "vmbr0"
+# Optional: derived from PVE_URL in token.env if omitted.
+# ui_url = "https://192.168.1.2:8006"
+# host_ip = "192.168.1.2"
+
+[network]
+worker_subnet = "192.168.1.0/24"
+mgmt_ip = "192.168.1.10"
+mgmt_name = "mgmt"
+
+[network.known_hosts]
+"192.168.1.10" = "mgmt"
+"192.168.1.2" = "pve"
+
+[workers]
+ssh_user = "agent"
+template_name = "forma"
+authorized_keys = "~/.config/homelab/authorized_keys"
+lock_file = "~/.config/homelab/lock"
+min_free_ram_mb = 2048
+spare_ram_mb = 6144
+max_pool_usage_pct = 80.0
+image_base_url = "https://cloud.debian.org/images/cloud/trixie/latest/"
+image_name = "debian-13-genericcloud-amd64.qcow2"
+image_prefix = "homelab-debian13-"
+
+# VM/CT IDs that cannot be removed or targeted by `homelab-vm exec`.
+[workers.essential_vmids]
+106 = "mgmt"
+110 = "tailscale"
+
+# Optional display subtitles shown in the homelab-overview web UI.
+[workers.labels]
+faber = "craftsman"
+lumen = "light"
+silva = "forest"
+aquila = "eagle"
+vesper = "evening"
+forma = "mould (template)"
+
+[overview]
+bind = "0.0.0.0"
+port = 3774
+poll_seconds = 5
+ssh_cache_seconds = 12

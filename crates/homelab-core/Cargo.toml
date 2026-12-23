@@ -1,0 +1,18 @@
+[package]
+name = "homelab-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+fs2.workspace = true
+ipnet.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+url.workspace = true
+urlencoding.workspace = true

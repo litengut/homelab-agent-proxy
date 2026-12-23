@@ -1,0 +1,6 @@
+/target
+/dist
+Cargo.lock
+*.env
+*.pem
+.DS_Store
